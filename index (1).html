@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Satu Bingkai: photobooth jarak jauh</title>
+<style>
+:root{--bg:#dfe6ff;--ink:#17206b;--paper:#fff;--hot:#ff5c8a}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Trebuchet MS",system-ui,sans-serif}
+main{max-width:880px;margin:auto;padding:24px 16px}
+h1{font-size:2.4rem;margin:0 0 8px}
+[hidden]{display:none!important}
+button,input,select{font:inherit;padding:9px 12px;border:2px solid var(--ink);border-radius:6px;background:var(--paper);color:var(--ink)}
+button{cursor:pointer;font-weight:bold}
+.main{background:var(--hot)}
+button:disabled{opacity:.5}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0;align-items:center}
+#booth{position:relative;background:var(--ink);padding:10px;border-radius:8px}
+#grid{display:grid;gap:8px;grid-template-columns:1fr 1fr}
+figure{margin:0;position:relative}
+figure:only-child{grid-column:1/-1}
+video{width:100%;aspect-ratio:4/3;object-fit:cover;transform:scaleX(-1);background:#000;display:block}
+figcaption{position:absolute;left:6px;bottom:6px;background:var(--paper);padding:0 8px;border-radius:4px}
+#count{position:absolute;inset:0;display:grid;place-items:center;font-size:8rem;font-weight:bold;color:#fff;text-shadow:0 0 16px #000;pointer-events:none}
+#log{max-height:140px;overflow:auto;overflow-wrap:anywhere}
+#gallery{display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start}
+#gallery a{width:240px;text-align:center;color:var(--ink);font-weight:bold}
+#gallery img{width:100%;box-shadow:5px 5px 0 var(--ink);display:block;margin-bottom:8px}
+</style>
+</head>
+<body>
+<main>
+<h1>Satu Bingkai</h1>
+<p id="status" role="status">Foto bareng teman dari mana saja. Maksimal 4 orang.</p>
+<div id="lobby" class="row">
+  <input id="name" placeholder="Nama kamu" maxlength="16" aria-label="Nama kamu">
+  <button id="enter" class="main">Buat ruang</button>
+</div>
+
+<section id="room" hidden>
+  <div class="row">
+    <button id="copy">Salin link undangan</button>
+    <button id="mic">Matikan mikrofon</button>
+    <button id="cam">Matikan kamera</button>
+    <button id="flip">Ganti kamera</button>
+  </div>
+  <div id="booth"><div id="grid"></div><div id="count"></div></div>
+  <div id="settings" class="row" hidden>
+    <select id="layout" aria-label="Layout"><option value="1">Strip memanjang</option><option value="2">Kisi 2 kolom</option></select>
+    <select id="shots" aria-label="Jumlah foto"><option value="4">4 foto</option><option value="2">2 foto</option><option value="6">6 foto</option></select>
+    <select id="timer" aria-label="Hitung mundur"><option value="3">3 detik</option><option value="5">5 detik</option><option value="10">10 detik</option></select>
+    <select id="filter" aria-label="Filter"><option value="none">Warna asli</option><option value="bw">Hitam putih</option><option value="sepia">Sepia</option><option value="bright">Cerah</option></select>
+    <select id="sticker" aria-label="Stiker"><option value="">Tanpa stiker</option><option>💖</option><option>⭐</option><option>🌸</option><option>🎉</option></select>
+    <label>Bingkai <input id="frame" type="color" value="#ffffff"></label>
+    <input id="caption" placeholder="Tulisan di foto" maxlength="30" aria-label="Tulisan di foto">
+    <button id="shoot" class="main">Mulai foto</button>
+  </div>
+  <div id="gallery"></div>
+  <h2>Obrolan</h2>
+  <div id="log" aria-live="polite"></div>
+  <div class="row"><input id="msg" maxlength="200" placeholder="Tulis pesan" aria-label="Pesan"><button id="send">Kirim</button></div>
+</section>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const roomId = new URLSearchParams(location.search).get('room');
+const isHost = !roomId;
+const tiles = {}, conns = {}, calls = [];
+const CSS = { none:'none', bw:'grayscale(1)', sepia:'sepia(1)', bright:'brightness(1.2)' };
+let peer, stream, hostConn, roster = [], names = {}, busy = false, facing = 'user', myName;
+const say = t => $('status').textContent = t;
+const wait = ms => new Promise(r => setTimeout(r, ms));
+if (!isHost) $('enter').textContent = 'Gabung ruang';
+
+const getCam = () => navigator.mediaDevices.getUserMedia({
+  video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: facing } });
+
+function addVideo(id, media) {
+  if (!tiles[id]) {
+    const f = document.createElement('figure');
+    f.append(document.createElement('video'), document.createElement('figcaption'));
+    const v = f.firstChild;
+    v.autoplay = v.playsInline = true;
+    v.muted = id === peer.id;
+    tiles[id] = f; $('grid').append(f);
+  }
+  const v = tiles[id].firstChild;
+  v.srcObject = media; v.play().catch(() => {});
+  render();
+}
+function render() {
+  Object.keys(tiles).forEach(id => {
+    if (roster.length && !roster.includes(id) && names[id]) { tiles[id].remove(); delete tiles[id]; delete names[id]; }
+  });
+  roster.forEach(id => {
+    if (!tiles[id]) return;
+    tiles[id].lastChild.textContent = names[id];
+    $('grid').append(tiles[id]);
+  });
+}
+function setRoster(list, n) {
+  roster = list; Object.assign(names, n); render();
+  say(list.length + ' orang di ruang ini.');
+}
+const broadcast = m => Object.values(conns).forEach(c => c.open && c.send(m));
+function publish() { setRoster(roster, names); broadcast({ type:'roster', list:roster, names }); }
+
+function addChat(text) {
+  const p = document.createElement('div'); p.textContent = text;
+  $('log').append(p); $('log').scrollTop = 1e6;
+}
+function track(call, id) {
+  calls.push(call);
+  call.on('stream', s => addVideo(id, s));
+}
+function onData(m) {
+  if (m.type === 'shoot') runSession(m.opt);
+  if (m.type === 'chat') addChat(m.text);
+  if (m.type === 'full') { say('Ruang penuh (maksimal 4 orang).'); peer.destroy(); }
+  if (m.type === 'roster') {
+    const first = !roster.length;
+    setRoster(m.list, m.names);
+    if (first) m.list.filter(id => id !== peer.id).forEach(id => track(peer.call(id, stream), id));
+  }
+}
+
+$('enter').onclick = async () => {
+  $('enter').disabled = true;
+  myName = $('name').value.trim() || (isHost ? 'Tuan rumah' : 'Tamu');
+  try {
+    stream = await getCam();
+    try { // mikrofon opsional
+      const a = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream.addTrack(a.getAudioTracks()[0]);
+    } catch (e) { $('mic').hidden = true; }
+  } catch (e) {
+    say('Kamera tidak bisa dibuka. Izinkan akses dan buka lewat HTTPS atau localhost.');
+    $('enter').disabled = false; return;
+  }
+  say('Menghubungkan…');
+  peer = new Peer();
+  peer.on('error', e => say('Koneksi gagal (' + e.type + '). Cek internet dan link, lalu muat ulang.'));
+  peer.on('call', c => { c.answer(stream); track(c, c.peer); });
+  peer.on('open', id => {
+    $('lobby').hidden = true; $('room').hidden = false;
+    names[id] = myName;
+    addVideo(id, stream);
+    if (isHost) {
+      $('settings').hidden = false;
+      setRoster([id], names);
+      say('Ruang siap. Kirim link undangan ke temanmu.');
+    } else {
+      $('copy').hidden = true;
+      hostConn = peer.connect(roomId, { reliable: true, metadata: { name: myName } });
+      hostConn.on('data', onData);
+      hostConn.on('close', () => say('Tuan rumah keluar. Minta link baru.'));
+    }
+  });
+  peer.on('connection', c => {
+    c.on('open', () => {
+      if (roster.length >= 4) return c.send({ type:'full' });
+      conns[c.peer] = c; roster.push(c.peer);
+      names[c.peer] = String(c.metadata?.name || 'Tamu').slice(0, 16);
+      publish();
+    });
+    c.on('data', m => {
+      if (!conns[c.peer] || m.type !== 'chat') return;
+      const text = names[c.peer] + ': ' + String(m.text).slice(0, 200);
+      addChat(text); broadcast({ type:'chat', text });
+    });
+    c.on('close', () => {
+      if (!conns[c.peer]) return;
+      delete conns[c.peer]; roster = roster.filter(i => i !== c.peer); publish();
+    });
+  });
+};
+
+$('copy').onclick = async () => {
+  const link = location.origin + location.pathname + '?room=' + peer.id;
+  try { await navigator.clipboard.writeText(link); say('Link disalin.'); }
+  catch (e) { prompt('Salin link ini:', link); }
+};
+function toggle(btn, t, label) {
+  t.enabled = !t.enabled;
+  btn.textContent = (t.enabled ? 'Matikan ' : 'Nyalakan ') + label;
+}
+$('mic').onclick = () => toggle($('mic'), stream.getAudioTracks()[0], 'mikrofon');
+$('cam').onclick = () => toggle($('cam'), stream.getVideoTracks()[0], 'kamera');
+$('flip').onclick = async () => {
+  const old = stream.getVideoTracks()[0];
+  facing = facing === 'user' ? 'environment' : 'user';
+  old.stop();
+  try {
+    const t = (await getCam()).getVideoTracks()[0];
+    t.enabled = old.enabled;
+    stream.removeTrack(old); stream.addTrack(t);
+    calls.forEach(c => c.peerConnection?.getSenders().find(s => s.track?.kind === 'video')?.replaceTrack(t));
+    addVideo(peer.id, stream);
+  } catch (e) { say('Kamera lain tidak bisa dibuka. Muat ulang halaman.'); }
+};
+$('send').onclick = () => {
+  const text = $('msg').value.trim();
+  if (!text) return;
+  $('msg').value = '';
+  if (isHost) { const full = myName + ': ' + text; addChat(full); broadcast({ type:'chat', text:full }); }
+  else hostConn.send({ type:'chat', text });
+};
+$('msg').onkeydown = e => { if (e.key === 'Enter') $('send').click(); };
+$('filter').onchange = () => Object.values(tiles).forEach(t => t.firstChild.style.filter = CSS[$('filter').value]);
+$('shoot').onclick = () => {
+  if (busy) return;
+  const opt = {};
+  ['layout','shots','timer','filter','sticker','frame','caption'].forEach(k => opt[k] = $(k).value);
+  broadcast({ type:'shoot', opt });
+  runSession(opt);
+};
+
+// Filter per piksel agar sama di semua browser
+function applyFilter(ctx, x, y, w, h, f) {
+  if (f === 'none') return;
+  const img = ctx.getImageData(x, y, w, h), d = img.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const r = d[i], g = d[i+1], b = d[i+2], l = .3*r + .59*g + .11*b;
+    if (f === 'bw') d[i] = d[i+1] = d[i+2] = l;
+    if (f === 'sepia') { d[i] = l*1.07+20; d[i+1] = l*.95+8; d[i+2] = l*.74; }
+    if (f === 'bright') { d[i] = r*1.2; d[i+1] = g*1.2; d[i+2] = b*1.2; }
+  }
+  ctx.putImageData(img, x, y);
+}
+function drawShot(o) {
+  const W = 720, H = 480;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  const ids = roster.filter(id => tiles[id]);
+  const cols = ids.length > 1 ? 2 : 1, rows = Math.ceil(ids.length / cols);
+  ids.forEach((id, i) => {
+    const v = tiles[id].firstChild;
+    if (!v.videoWidth) return;
+    const w = ids.length === 3 && i === 2 ? W : W / cols, h = H / rows;
+    const x = (i % cols) * (W / cols), y = Math.floor(i / cols) * h;
+    const s = Math.max(w / v.videoWidth, h / v.videoHeight), sw = w / s, sh = h / s;
+    ctx.save(); ctx.translate(x + w, y); ctx.scale(-1, 1);
+    ctx.drawImage(v, (v.videoWidth - sw)/2, (v.videoHeight - sh)/2, sw, sh, 0, 0, w, h);
+    ctx.restore();
+    applyFilter(ctx, x, y, w, h, o.filter);
+    ctx.fillStyle = '#fff'; ctx.strokeStyle = '#000'; ctx.lineWidth = 4;
+    ctx.font = 'bold 24px sans-serif';
+    ctx.strokeText(names[id], x + 12, y + h - 14); ctx.fillText(names[id], x + 12, y + h - 14);
+  });
+  if (o.sticker) { ctx.font = '64px sans-serif'; ctx.fillText(o.sticker, 12, 66); ctx.fillText(o.sticker, W - 90, 66); }
+  return c;
+}
+async function runSession(o) {
+  if (busy) return;
+  busy = true; $('shoot').disabled = $('flip').disabled = true;
+  Object.values(tiles).forEach(t => t.firstChild.style.filter = CSS[o.filter]);
+  const shots = [];
+  for (let k = 0; k < +o.shots; k++) {
+    for (let n = +o.timer; n > 0; n--) { $('count').textContent = n; await wait(1000); }
+    $('count').textContent = '';
+    shots.push(drawShot(o));
+    $('booth').animate([{ filter:'brightness(3)' }, { filter:'none' }], 350);
+    await wait(700);
+  }
+  const P = 30, W = 720, H = 480, cols = +o.layout, rows = Math.ceil(shots.length / cols);
+  const c = document.createElement('canvas');
+  c.width = cols*(W+P)+P; c.height = rows*(H+P)+P+80;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = o.frame; ctx.fillRect(0, 0, c.width, c.height);
+  shots.forEach((s, i) => ctx.drawImage(s, P + (i%cols)*(W+P), P + Math.floor(i/cols)*(H+P)));
+  const [r,g,b] = [1,3,5].map(i => parseInt(o.frame.slice(i, i+2), 16));
+  ctx.fillStyle = .3*r + .59*g + .11*b > 140 ? '#17206b' : '#fff';
+  ctx.font = 'bold 34px sans-serif'; ctx.textAlign = 'center';
+  ctx.fillText((o.caption || 'Satu Bingkai') + ', ' + new Date().toLocaleDateString('id-ID'), c.width/2, c.height - 40, c.width - 40);
+  const a = document.createElement('a'), img = new Image();
+  a.href = img.src = c.toDataURL('image/png');
+  a.download = 'satu-bingkai-' + Date.now() + '.png';
+  img.alt = 'Hasil foto'; a.append(img, 'Unduh foto');
+  $('gallery').prepend(a);
+  busy = false; $('shoot').disabled = $('flip').disabled = false;
+}
+</script>
+</body>
+</html>
